@@ -39,6 +39,7 @@ def _build_parser() -> argparse.ArgumentParser:
     a.add_argument("-d", "--due", help="due date, natural language or ISO")
     a.add_argument("-t", "--tags", help="comma-separated tags")
     a.add_argument("-n", "--notes", default="", help="free-form notes")
+    a.add_argument("-r", "--recur", help="recurrence rule: daily|weekly|monthly|every N days|every mon,wed,fri")
 
     # list / ls
     ls = sub.add_parser("list", aliases=["ls"], help="list tasks")
@@ -67,6 +68,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ed.add_argument("-t", "--tags", help="comma-separated tags (replaces existing)")
     ed.add_argument("-n", "--notes")
     ed.add_argument("--clear-due", action="store_true")
+    ed.add_argument("-r", "--recur", help="recurrence rule (empty string clears)")
 
     # show
     sh = sub.add_parser("show", help="show task detail")
@@ -105,6 +107,17 @@ def _cmd_add(args, repo: TaskRepository) -> int:
         except ValueError as exc:
             _error(f"bad --due: {exc}")
             return 2
+    recur_rule = None
+    if args.recur:
+        from .recur import normalize as normalize_recur
+        try:
+            recur_rule = normalize_recur(args.recur)
+        except ValueError as exc:
+            _error(f"bad --recur: {exc}")
+            return 2
+        if due is None:
+            _error("--recur requires --due")
+            return 2
     task = Task(
         id=None,
         title=title,
@@ -112,6 +125,7 @@ def _cmd_add(args, repo: TaskRepository) -> int:
         priority=priority,
         due_at=due,
         created_at=utcnow(),
+        recur_rule=recur_rule,
     ).with_tags(_split_tags(args.tags))
     saved = repo.add(task)
     _echo(style(f"added #{saved.id}: {saved.title}", Ansi.GREEN))
@@ -194,6 +208,12 @@ def _cmd_edit(args, repo: TaskRepository) -> int:
         kwargs["due_at"] = None
     elif args.due is not None:
         kwargs["due_at"] = parse_date(args.due)
+    if args.recur is not None:
+        if args.recur == "":
+            kwargs["recur_rule"] = None
+        else:
+            from .recur import normalize as normalize_recur
+            kwargs["recur_rule"] = normalize_recur(args.recur)
 
     from dataclasses import replace
     updated = replace(task, **kwargs)

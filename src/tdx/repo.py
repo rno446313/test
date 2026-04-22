@@ -104,7 +104,13 @@ class TaskRepository:
             recur_rule=task.recur_rule,
             tags=task.tags,
         )
-        return self.update(updated)
+        saved = self.update(updated)
+        # Spawn next instance for recurring tasks.
+        from .recur import spawn_next
+        nxt = spawn_next(saved)
+        if nxt is not None:
+            self.add(nxt)
+        return saved
 
     # --- tags ---------------------------------------------------------------
 
