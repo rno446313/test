@@ -11,6 +11,7 @@ from .filters import parse_query
 from .models import Priority, Status, Task, utcnow
 from .render import render_tasks, style, Ansi
 from .repo import TaskRepository
+from .stats import compute_stats, render_heatmap, render_summary
 from .storage import connect
 
 
@@ -70,6 +71,11 @@ def _build_parser() -> argparse.ArgumentParser:
     # show
     sh = sub.add_parser("show", help="show task detail")
     sh.add_argument("id", type=int)
+
+    # stats
+    st = sub.add_parser("stats", help="print productivity summary and heatmap")
+    st.add_argument("--weeks", type=int, default=26, help="how many weeks back to draw")
+    st.add_argument("--no-heatmap", action="store_true")
 
     return p
 
@@ -211,6 +217,15 @@ def _cmd_show(args, repo: TaskRepository) -> int:
     return 0
 
 
+def _cmd_stats(args, repo: TaskRepository) -> int:
+    stats = compute_stats(repo.all())
+    _echo(render_summary(stats))
+    if not args.no_heatmap:
+        _echo("")
+        _echo(render_heatmap(stats.by_day, weeks=args.weeks))
+    return 0
+
+
 COMMANDS = {
     "add": _cmd_add,
     "list": _cmd_list,
@@ -220,6 +235,7 @@ COMMANDS = {
     "rm": _cmd_rm,
     "edit": _cmd_edit,
     "show": _cmd_show,
+    "stats": _cmd_stats,
 }
 
 
