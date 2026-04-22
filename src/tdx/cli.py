@@ -7,6 +7,7 @@ from typing import Sequence
 
 from . import __version__
 from .dates import parse as parse_date
+from .filters import parse_query
 from .models import Priority, Status, Task, utcnow
 from .render import render_tasks, style, Ansi
 from .repo import TaskRepository
@@ -42,6 +43,11 @@ def _build_parser() -> argparse.ArgumentParser:
     ls = sub.add_parser("list", aliases=["ls"], help="list tasks")
     ls.add_argument("-a", "--all", action="store_true", help="include done/cancelled")
     ls.add_argument("-t", "--tag", action="append", default=[], help="filter by tag (repeatable)")
+    ls.add_argument("query", nargs="*", help="query terms (e.g. tag:work prio:high due:week)")
+
+    # find
+    fi = sub.add_parser("find", help="search tasks with a mini query DSL")
+    fi.add_argument("query", nargs="+", help="query terms")
 
     # done
     dn = sub.add_parser("done", help="mark task(s) as done")
@@ -108,17 +114,37 @@ def _cmd_add(args, repo: TaskRepository) -> int:
 
 def _cmd_list(args, repo: TaskRepository) -> int:
     tasks = repo.all()
-    if not args.all:
-        tasks = [t for t in tasks if t.status == Status.OPEN]
-    if args.tag:
-        wanted = {t.lower() for t in args.tag}
-        tasks = [t for t in tasks if wanted.issubset(set(t.tags))]
+    # Build a query string from flags + positional terms.
+    parts: list[str] = []
+    if args.all:
+        parts.append("status:all")
+    for tag in args.tag:
+        parts.append(f"tag:{tag}")
+    parts.extend(getattr(args, "query", []) or [])
+    try:
+        query = parse_query(" ".join(parts))
+    except ValueError as exc:
+        _error(str(exc))
+        return 2
+    tasks = query.apply(tasks)
     # open first, then by priority desc, then due asc (None last), then id
     def key(t: Task):
         is_done = t.status != Status.OPEN
         due_key = t.due_at.timestamp() if t.due_at else float("inf")
         return (is_done, -int(t.priority), due_key, t.id or 0)
     tasks.sort(key=key)
+    _echo(render_tasks(tasks))
+    return 0
+
+
+def _cmd_find(args, repo: TaskRepository) -> int:
+    try:
+        query = parse_query(" ".join(args.query))
+    except ValueError as exc:
+        _error(str(exc))
+        return 2
+    tasks = query.apply(repo.all())
+    tasks.sort(key=lambda t: (t.status != Status.OPEN, -int(t.priority), t.id or 0))
     _echo(render_tasks(tasks))
     return 0
 
@@ -189,6 +215,7 @@ COMMANDS = {
     "add": _cmd_add,
     "list": _cmd_list,
     "ls": _cmd_list,
+    "find": _cmd_find,
     "done": _cmd_done,
     "rm": _cmd_rm,
     "edit": _cmd_edit,
