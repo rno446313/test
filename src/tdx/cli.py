@@ -79,6 +79,13 @@ def _build_parser() -> argparse.ArgumentParser:
     st.add_argument("--weeks", type=int, default=26, help="how many weeks back to draw")
     st.add_argument("--no-heatmap", action="store_true")
 
+    # export / import
+    ex = sub.add_parser("export", help="dump all tasks as JSON to stdout or a file")
+    ex.add_argument("-o", "--output", help="output path; defaults to stdout")
+
+    im = sub.add_parser("import", help="load tasks from a JSON file into the current database")
+    im.add_argument("path", help="path to a tdx JSON export")
+
     return p
 
 
@@ -246,6 +253,33 @@ def _cmd_stats(args, repo: TaskRepository) -> int:
     return 0
 
 
+def _cmd_export(args, repo: TaskRepository) -> int:
+    from . import io as tdx_io
+    text = tdx_io.dumps(repo.all())
+    if args.output:
+        from pathlib import Path
+        Path(args.output).write_text(text, encoding="utf-8")
+        _echo(style(f"wrote {args.output}", Ansi.GREEN))
+    else:
+        sys.stdout.write(text)
+        sys.stdout.write("\n")
+    return 0
+
+
+def _cmd_import(args, repo: TaskRepository) -> int:
+    from pathlib import Path
+    from . import io as tdx_io
+    text = Path(args.path).read_text(encoding="utf-8")
+    try:
+        tasks = tdx_io.loads(text)
+    except ValueError as exc:
+        _error(str(exc))
+        return 2
+    n = tdx_io.import_into(repo, tasks)
+    _echo(style(f"imported {n} tasks", Ansi.GREEN))
+    return 0
+
+
 COMMANDS = {
     "add": _cmd_add,
     "list": _cmd_list,
@@ -256,6 +290,8 @@ COMMANDS = {
     "edit": _cmd_edit,
     "show": _cmd_show,
     "stats": _cmd_stats,
+    "export": _cmd_export,
+    "import": _cmd_import,
 }
 
 
