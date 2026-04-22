@@ -125,9 +125,7 @@ def _created(value: str) -> Predicate:
 
 
 def parse_query(text: str) -> Query:
-    if not text or not text.strip():
-        return Query(predicates=[])
-    tokens = shlex.split(text)
+    tokens = shlex.split(text) if text and text.strip() else []
     preds: list[Predicate] = []
     saw_status_or_done_flag = False
     for raw in tokens:

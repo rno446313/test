@@ -166,7 +166,7 @@ def _try_iso(raw: str, tz) -> datetime | None:
 
 
 def _handle_today(raw: str, ref: datetime) -> datetime | None:
-    if raw in ("", "today"):
+    if raw == "today":
         return ref.replace(hour=9, minute=0, second=0, microsecond=0)
     if raw == "tomorrow" or raw == "tmr":
         d = ref + timedelta(days=1)
