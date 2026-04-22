@@ -1,0 +1,212 @@
+"""Command-line interface for tdx."""
+from __future__ import annotations
+
+import argparse
+import sys
+from typing import Sequence
+
+from . import __version__
+from .dates import parse as parse_date
+from .models import Priority, Status, Task, utcnow
+from .render import render_tasks, style, Ansi
+from .repo import TaskRepository
+from .storage import connect
+
+
+def _split_tags(value: str | None) -> tuple[str, ...]:
+    if not value:
+        return ()
+    return tuple(t.strip().lower() for t in value.split(",") if t.strip())
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="tdx",
+        description="A fast terminal todo manager.",
+    )
+    p.add_argument("--db", help="path to the SQLite database (default: $TDX_DB or ~/.local/share/tdx/tdx.db)")
+    p.add_argument("--version", action="version", version=f"tdx {__version__}")
+
+    sub = p.add_subparsers(dest="cmd", required=False)
+
+    # add
+    a = sub.add_parser("add", help="add a new task")
+    a.add_argument("title", nargs="+", help="task title")
+    a.add_argument("-p", "--priority", default="normal",
+                   help="priority: low|normal|high|urgent (or l/n/h/u)")
+    a.add_argument("-d", "--due", help="due date, natural language or ISO")
+    a.add_argument("-t", "--tags", help="comma-separated tags")
+    a.add_argument("-n", "--notes", default="", help="free-form notes")
+
+    # list / ls
+    ls = sub.add_parser("list", aliases=["ls"], help="list tasks")
+    ls.add_argument("-a", "--all", action="store_true", help="include done/cancelled")
+    ls.add_argument("-t", "--tag", action="append", default=[], help="filter by tag (repeatable)")
+
+    # done
+    dn = sub.add_parser("done", help="mark task(s) as done")
+    dn.add_argument("ids", nargs="+", type=int)
+
+    # rm
+    rm = sub.add_parser("rm", help="delete task(s)")
+    rm.add_argument("ids", nargs="+", type=int)
+
+    # edit
+    ed = sub.add_parser("edit", help="edit a task")
+    ed.add_argument("id", type=int)
+    ed.add_argument("--title")
+    ed.add_argument("-p", "--priority")
+    ed.add_argument("-d", "--due")
+    ed.add_argument("-t", "--tags", help="comma-separated tags (replaces existing)")
+    ed.add_argument("-n", "--notes")
+    ed.add_argument("--clear-due", action="store_true")
+
+    # show
+    sh = sub.add_parser("show", help="show task detail")
+    sh.add_argument("id", type=int)
+
+    return p
+
+
+def _echo(msg: str) -> None:
+    print(msg)
+
+
+def _error(msg: str) -> None:
+    print(style(f"error: {msg}", Ansi.RED, stream=sys.stderr), file=sys.stderr)
+
+
+def _cmd_add(args, repo: TaskRepository) -> int:
+    title = " ".join(args.title).strip()
+    if not title:
+        _error("title is required")
+        return 2
+    try:
+        priority = Priority.parse(args.priority)
+    except ValueError as exc:
+        _error(str(exc))
+        return 2
+    due = None
+    if args.due:
+        try:
+            due = parse_date(args.due)
+        except ValueError as exc:
+            _error(f"bad --due: {exc}")
+            return 2
+    task = Task(
+        id=None,
+        title=title,
+        notes=args.notes or "",
+        priority=priority,
+        due_at=due,
+        created_at=utcnow(),
+    ).with_tags(_split_tags(args.tags))
+    saved = repo.add(task)
+    _echo(style(f"added #{saved.id}: {saved.title}", Ansi.GREEN))
+    return 0
+
+
+def _cmd_list(args, repo: TaskRepository) -> int:
+    tasks = repo.all()
+    if not args.all:
+        tasks = [t for t in tasks if t.status == Status.OPEN]
+    if args.tag:
+        wanted = {t.lower() for t in args.tag}
+        tasks = [t for t in tasks if wanted.issubset(set(t.tags))]
+    # open first, then by priority desc, then due asc (None last), then id
+    def key(t: Task):
+        is_done = t.status != Status.OPEN
+        due_key = t.due_at.timestamp() if t.due_at else float("inf")
+        return (is_done, -int(t.priority), due_key, t.id or 0)
+    tasks.sort(key=key)
+    _echo(render_tasks(tasks))
+    return 0
+
+
+def _cmd_done(args, repo: TaskRepository) -> int:
+    rc = 0
+    for tid in args.ids:
+        t = repo.mark_done(tid)
+        if t is None:
+            _error(f"no such task #{tid}")
+            rc = 1
+        else:
+            _echo(style(f"done #{t.id}: {t.title}", Ansi.GREEN))
+    return rc
+
+
+def _cmd_rm(args, repo: TaskRepository) -> int:
+    rc = 0
+    for tid in args.ids:
+        if repo.delete(tid):
+            _echo(style(f"deleted #{tid}", Ansi.GREY))
+        else:
+            _error(f"no such task #{tid}")
+            rc = 1
+    return rc
+
+
+def _cmd_edit(args, repo: TaskRepository) -> int:
+    task = repo.get(args.id)
+    if task is None:
+        _error(f"no such task #{args.id}")
+        return 1
+    kwargs = {}
+    if args.title is not None:
+        kwargs["title"] = args.title
+    if args.priority is not None:
+        kwargs["priority"] = Priority.parse(args.priority)
+    if args.notes is not None:
+        kwargs["notes"] = args.notes
+    if args.clear_due:
+        kwargs["due_at"] = None
+    elif args.due is not None:
+        kwargs["due_at"] = parse_date(args.due)
+
+    from dataclasses import replace
+    updated = replace(task, **kwargs)
+    if args.tags is not None:
+        updated = updated.with_tags(_split_tags(args.tags))
+    saved = repo.update(updated)
+    _echo(style(f"updated #{saved.id}", Ansi.GREEN))
+    return 0
+
+
+def _cmd_show(args, repo: TaskRepository) -> int:
+    task = repo.get(args.id)
+    if task is None:
+        _error(f"no such task #{args.id}")
+        return 1
+    _echo(render_tasks([task]))
+    if task.notes:
+        _echo("")
+        _echo(style("notes:", Ansi.DIM))
+        _echo(task.notes)
+    return 0
+
+
+COMMANDS = {
+    "add": _cmd_add,
+    "list": _cmd_list,
+    "ls": _cmd_list,
+    "done": _cmd_done,
+    "rm": _cmd_rm,
+    "edit": _cmd_edit,
+    "show": _cmd_show,
+}
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    cmd = args.cmd or "list"
+    conn = connect(args.db)
+    try:
+        handler = COMMANDS[cmd]
+        return handler(args, TaskRepository(conn))
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

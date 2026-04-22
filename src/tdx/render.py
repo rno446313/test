@@ -141,18 +141,21 @@ def format_due(dt: datetime | None, now: datetime | None = None) -> str:
     if dt is None:
         return ""
     now = now or datetime.now(timezone.utc)
-    delta = dt - now
-    days = int(delta.total_seconds() // 86400)
-    if abs(days) < 1:
-        hours = int(delta.total_seconds() // 3600)
-        if abs(hours) < 1:
-            mins = int(delta.total_seconds() // 60)
-            if mins == 0:
-                return "now"
-            return f"{mins:+d}m"
-        return f"{hours:+d}h"
-    if abs(days) < 30:
-        return f"{days:+d}d"
+    total = int((dt - now).total_seconds())
+    if total == 0:
+        return "now"
+    # Truncate toward zero so "-1 hour ago" doesn't round down to "-1 day".
+    sign = -1 if total < 0 else 1
+    abs_total = abs(total)
+    if abs_total < 3600:
+        mins = max(1, abs_total // 60)
+        return f"{sign * mins:+d}m"
+    if abs_total < 86400:
+        hours = abs_total // 3600
+        return f"{sign * hours:+d}h"
+    if abs_total < 86400 * 30:
+        days = abs_total // 86400
+        return f"{sign * days:+d}d"
     return dt.strftime("%Y-%m-%d")
 
 
